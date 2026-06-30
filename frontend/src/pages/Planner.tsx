@@ -1,28 +1,31 @@
-import { useState, useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
-  Calendar,
-  Plus,
-  Users,
+  CalendarDays,
+  CheckCircle2,
+  Clock3,
   DollarSign,
-  CheckSquare,
-  Clock,
-  Zap,
   Heart,
+  Plus,
+  Sparkles,
+  Users,
+  Zap,
+  ListChecks,
 } from 'lucide-react';
 import api from '../lib/api';
 import toast from 'react-hot-toast';
-import StatCard from '../components/planner/StatCard';
-import Countdown from '../components/planner/Countdown';
-import ProgressBar from '../components/planner/ProgressBar';
-import TaskFilterBar from '../components/planner/TaskFilterBar';
-import TaskCard from '../components/planner/TaskCard';
-import EmptyState from '../components/planner/EmptyState';
 import {
-  SkeletonStatCard,
-  SkeletonTaskList,
-  SkeletonProgressBar,
-} from '../components/planner/Skeletons';
+  PlannerDashboard,
+  PlannerStatsCards,
+  PlannerProgressCard,
+  PlannerSearchBar,
+  PlannerFilters,
+  PlannerTaskCard,
+  PlannerTimeline,
+  PlannerRecentActivity,
+  PlannerEmptyState,
+  PlannerCelebration,
+} from '../components/planner';
 
 interface WeddingPlan {
   id: string;
@@ -56,6 +59,60 @@ interface PlannerTimeline {
   };
 }
 
+type StatusFilter = 'all' | 'pending' | 'completed';
+type SortBy = 'dueDate' | 'priority' | 'recentlyAdded';
+
+function getActivityItems(tasks: WeddingTask[]) {
+  const completed = tasks.filter((task) => task.status === 'completed');
+  const pending = tasks.filter((task) => task.status !== 'completed');
+
+  return [
+    ...tasks.slice(0, 2).map((task, index) => ({
+      id: `added-${task.id}`,
+      type: 'added' as const,
+      title: `Task added: ${task.title}`,
+      time: index === 0 ? 'Just now' : 'Earlier today',
+    })),
+    ...completed.slice(0, 2).map((task) => ({
+      id: `completed-${task.id}`,
+      type: 'completed' as const,
+      title: `Task completed: ${task.title}`,
+      time: 'Completed recently',
+    })),
+    ...pending.slice(0, 2).map((task, index) => ({
+      id: `updated-${task.id}`,
+      type: 'updated' as const,
+      title: `Task updated: ${task.title}`,
+      time: index === 0 ? 'Needs attention' : 'Priority adjusted',
+    })),
+  ].slice(0, 6);
+}
+
+function bucketTask(task: WeddingTask, index: number, weddingDate: string) {
+  const dueDateValue = task.dueDate ? new Date(task.dueDate).getTime() : null;
+  const weddingDateValue = new Date(weddingDate).getTime();
+
+  if (dueDateValue && weddingDateValue) {
+    const daysUntilWedding = Math.round((dueDateValue - weddingDateValue) / 86400000);
+    if (daysUntilWedding <= -7) return 'Wedding Day';
+    if (daysUntilWedding <= 7) return '1 Week Before';
+    if (daysUntilWedding <= 30) return '1 Month Before';
+    if (daysUntilWedding <= 90) return '3 Months Before';
+    if (daysUntilWedding <= 180) return '6 Months Before';
+    return '12 Months Before';
+  }
+
+  const fallbackBuckets = [
+    '12 Months Before',
+    '6 Months Before',
+    '3 Months Before',
+    '1 Month Before',
+    '1 Week Before',
+    'Wedding Day',
+  ];
+
+  return fallbackBuckets[index % fallbackBuckets.length];
+}
 
 export default function Planner() {
   const queryClient = useQueryClient();
@@ -67,11 +124,9 @@ export default function Planner() {
     totalBudget: '',
   });
 
-  // Task filtering state
   const [searchTerm, setSearchTerm] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'completed'>('all');
-  const [categoryFilter, setCategoryFilter] = useState('');
-  const [sortBy, setSortBy] = useState<'dueDate' | 'priority' | 'title'>('dueDate');
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+  const [sortBy, setSortBy] = useState<SortBy>('dueDate');
 
   const { data: plans = [], isLoading: isPlansLoading } = useQuery<WeddingPlan[]>({
     queryKey: ['planner-plans'],
@@ -83,56 +138,42 @@ export default function Planner() {
 
   const activePlanId = selectedPlanId || plans[0]?.id || '';
 
-  const { data: timeline, isLoading: isTimelineLoading } = useQuery<
-    PlannerTimeline | null
-  >({
+  const { data: timeline, isLoading: isTimelineLoading } = useQuery<PlannerTimeline | null>({
     queryKey: ['planner-timeline', activePlanId],
     enabled: Boolean(activePlanId),
     queryFn: async () => {
-      const { data } = await api.get<PlannerTimeline>(
-        `/planner/timeline?planId=${activePlanId}`
-      );
+      const { data } = await api.get<PlannerTimeline>(`/planner/timeline?planId=${activePlanId}`);
       return data;
     },
   });
 
-  // Extract unique categories from tasks
   const categories = useMemo(() => {
     if (!timeline?.tasks) return [];
-    const cats = new Set(timeline.tasks.map((t) => t.category).filter(Boolean));
+    const cats = new Set(timeline.tasks.map((task) => task.category).filter(Boolean));
     return Array.from(cats).sort();
   }, [timeline?.tasks]);
 
-  // Filter and sort tasks
   const filteredAndSortedTasks = useMemo(() => {
     if (!timeline?.tasks) return [];
 
     let filtered = timeline.tasks;
 
-    // Apply status filter
     if (statusFilter !== 'all') {
-      filtered = filtered.filter((t) => t.status === statusFilter);
+      filtered = filtered.filter((task) => task.status === statusFilter);
     }
 
-    // Apply category filter
-    if (categoryFilter) {
-      filtered = filtered.filter((t) => t.category === categoryFilter);
-    }
-
-    // Apply search filter
     if (searchTerm) {
-      filtered = filtered.filter((t) =>
-        t.title.toLowerCase().includes(searchTerm.toLowerCase())
+      filtered = filtered.filter((task) =>
+        task.title.toLowerCase().includes(searchTerm.toLowerCase()),
       );
     }
 
-    // Apply sorting
     const sorted = [...filtered].sort((a, b) => {
       switch (sortBy) {
         case 'priority':
           return a.priority - b.priority;
-        case 'title':
-          return a.title.localeCompare(b.title);
+        case 'recentlyAdded':
+          return (b.id?.localeCompare(a.id) ?? 0);
         case 'dueDate':
         default:
           if (!a.dueDate) return 1;
@@ -142,22 +183,18 @@ export default function Planner() {
     });
 
     return sorted;
-  }, [timeline?.tasks, statusFilter, categoryFilter, searchTerm, sortBy]);
+  }, [timeline?.tasks, statusFilter, searchTerm, sortBy]);
 
-  // Calculate statistics
   const stats = useMemo(() => {
     if (!timeline) return null;
 
     const plan = timeline.plan;
     const tasks = timeline.tasks;
-
-    const daysRemaining = Math.floor(
-      (new Date(plan.weddingDate).getTime() - new Date().getTime()) /
-        (1000 * 60 * 60 * 24)
-    );
-
-    const completedTasks = tasks.filter((t) => t.status === 'completed').length;
+    const completedTasks = tasks.filter((task) => task.status === 'completed').length;
     const pendingTasks = tasks.length - completedTasks;
+    const daysRemaining = Math.floor(
+      (new Date(plan.weddingDate).getTime() - new Date().getTime()) / (1000 * 60 * 60 * 24),
+    );
 
     return {
       weddingDate: plan.weddingDate,
@@ -167,8 +204,35 @@ export default function Planner() {
       completedTasks,
       pendingTasks,
       totalTasks: tasks.length,
+      completionPercentage: timeline.progress.percentage,
     };
   }, [timeline]);
+
+  const timelineStages = useMemo(() => {
+    if (!timeline?.tasks || !stats?.weddingDate) return [];
+
+    const stages = [
+      { label: '12 Months Before', tasks: [] as WeddingTask[] },
+      { label: '6 Months Before', tasks: [] as WeddingTask[] },
+      { label: '3 Months Before', tasks: [] as WeddingTask[] },
+      { label: '1 Month Before', tasks: [] as WeddingTask[] },
+      { label: '1 Week Before', tasks: [] as WeddingTask[] },
+      { label: 'Wedding Day', tasks: [] as WeddingTask[] },
+    ];
+
+    timeline.tasks.forEach((task, index) => {
+      const stageLabel = bucketTask(task, index, stats.weddingDate);
+      const stage = stages.find((item) => item.label === stageLabel);
+      if (stage) {
+        stage.tasks.push(task);
+      }
+    });
+
+    return stages;
+  }, [timeline?.tasks, stats?.weddingDate]);
+
+  const activities = useMemo(() => getActivityItems(timeline?.tasks ?? []), [timeline?.tasks]);
+  const isComplete = Boolean(stats && stats.totalTasks > 0 && stats.completedTasks === stats.totalTasks);
 
   const createPlan = useMutation({
     mutationFn: async () => {
@@ -216,104 +280,90 @@ export default function Planner() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['planner-timeline', activePlanId] });
-      toast.success('Task deleted!');
+      toast.success('Task removed!');
     },
     onError: () => {
-      toast.error('Failed to delete task');
+      toast.error('Failed to remove task');
     },
   });
 
-  // Loading state for initial plans
   if (isPlansLoading) {
     return (
       <div className="space-y-6">
-        <h1 className="text-3xl font-display font-bold text-gray-900">Wedding Planner</h1>
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-          {[...Array(4)].map((_, i) => (
-            <SkeletonStatCard key={i} />
+        <div className="animate-pulse space-y-3">
+          <div className="h-8 w-56 rounded-full bg-slate-200" />
+          <div className="h-4 w-72 rounded-full bg-slate-100" />
+        </div>
+        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
+          {[...Array(5)].map((_, index) => (
+            <div key={index} className="h-28 animate-pulse rounded-[24px] bg-slate-100" />
           ))}
         </div>
-        <SkeletonProgressBar />
+        <div className="h-40 animate-pulse rounded-[24px] bg-slate-100" />
+        <div className="h-24 animate-pulse rounded-[24px] bg-slate-100" />
       </div>
     );
   }
 
-  // Empty state - no plans
   if (plans.length === 0) {
     return (
       <div className="space-y-6">
-        <div className="flex items-center justify-between">
-          <h1 className="text-3xl font-display font-bold text-gray-900">Wedding Planner</h1>
-          <button onClick={() => setShowCreatePlan(true)} className="btn-primary">
-            <Plus size={18} className="inline mr-2" /> Create Plan
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h1 className="text-3xl font-display font-bold text-slate-900">Wedding Planner</h1>
+            <p className="mt-1 text-sm text-slate-500">Create a plan to turn your ideas into a calm, guided checklist.</p>
+          </div>
+          <button onClick={() => setShowCreatePlan(true)} className="btn-primary inline-flex items-center justify-center">
+            <Plus size={18} className="mr-2" /> Create Plan
           </button>
         </div>
 
         {!showCreatePlan ? (
-          <EmptyState
+          <PlannerEmptyState
             icon={Heart}
-            title="Start Planning Your Wedding"
-            description="Create your wedding plan to get an auto-generated timeline and tasks."
+            title="Start planning your wedding"
+            description="Create your first plan to unlock a polished timeline, task tracking, and progress insights."
             actionLabel="Create Wedding Plan"
             onAction={() => setShowCreatePlan(true)}
           />
         ) : (
-          <div className="card max-w-md mx-auto p-6">
-            <h2 className="text-lg font-semibold text-gray-900 mb-4">Create Wedding Plan</h2>
-            <div className="space-y-4">
+          <div className="mx-auto w-full max-w-xl rounded-[28px] border border-slate-200 bg-white p-6 shadow-sm">
+            <h2 className="text-xl font-semibold text-slate-900">Create your wedding plan</h2>
+            <div className="mt-5 space-y-4">
               <div>
-                <label className="block text-sm font-medium text-gray-700 mb-2">
-                  Partner's Name
-                </label>
+                <label className="mb-2 block text-sm font-medium text-slate-700">Partner&apos;s Name</label>
                 <input
                   type="text"
                   value={newPlan.partnerName}
-                  onChange={(e) =>
-                    setNewPlan({ ...newPlan, partnerName: e.target.value })
-                  }
-                  className="input-field w-full"
+                  onChange={(event) => setNewPlan({ ...newPlan, partnerName: event.target.value })}
+                  className="input-field"
                   placeholder="Enter name"
                 />
               </div>
               <div>
-                <label className="block text-sm font-medium text-gray-700 mb-2">
-                  Wedding Date
-                </label>
+                <label className="mb-2 block text-sm font-medium text-slate-700">Wedding Date</label>
                 <input
                   type="date"
                   value={newPlan.weddingDate}
-                  onChange={(e) =>
-                    setNewPlan({ ...newPlan, weddingDate: e.target.value })
-                  }
-                  className="input-field w-full"
+                  onChange={(event) => setNewPlan({ ...newPlan, weddingDate: event.target.value })}
+                  className="input-field"
                 />
               </div>
               <div>
-                <label className="block text-sm font-medium text-gray-700 mb-2">
-                  Budget (₹)
-                </label>
+                <label className="mb-2 block text-sm font-medium text-slate-700">Budget (₹)</label>
                 <input
                   type="number"
                   value={newPlan.totalBudget}
-                  onChange={(e) =>
-                    setNewPlan({ ...newPlan, totalBudget: e.target.value })
-                  }
-                  className="input-field w-full"
+                  onChange={(event) => setNewPlan({ ...newPlan, totalBudget: event.target.value })}
+                  className="input-field"
                   placeholder="e.g. 2000000"
                 />
               </div>
-              <div className="flex gap-3">
-                <button
-                  onClick={() => createPlan.mutate()}
-                  className="btn-primary flex-1"
-                  disabled={createPlan.isPending}
-                >
+              <div className="flex flex-col gap-3 sm:flex-row">
+                <button onClick={() => createPlan.mutate()} className="btn-primary flex-1" disabled={createPlan.isPending}>
                   {createPlan.isPending ? 'Creating...' : 'Create Plan'}
                 </button>
-                <button
-                  onClick={() => setShowCreatePlan(false)}
-                  className="btn-secondary flex-1"
-                >
+                <button onClick={() => setShowCreatePlan(false)} className="btn-secondary flex-1">
                   Cancel
                 </button>
               </div>
@@ -324,93 +374,78 @@ export default function Planner() {
     );
   }
 
-  // Loading state for timeline
   if (isTimelineLoading || !timeline || !stats) {
     return (
       <div className="space-y-6">
-        <h1 className="text-3xl font-display font-bold text-gray-900">Wedding Planner</h1>
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-          {[...Array(4)].map((_, i) => (
-            <SkeletonStatCard key={i} />
+        <div className="animate-pulse space-y-3">
+          <div className="h-8 w-56 rounded-full bg-slate-200" />
+          <div className="h-4 w-72 rounded-full bg-slate-100" />
+        </div>
+        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
+          {[...Array(5)].map((_, index) => (
+            <div key={index} className="h-28 animate-pulse rounded-[24px] bg-slate-100" />
           ))}
         </div>
-        <SkeletonProgressBar />
-        <SkeletonTaskList />
+        <div className="h-40 animate-pulse rounded-[24px] bg-slate-100" />
+        <div className="h-48 animate-pulse rounded-[24px] bg-slate-100" />
       </div>
     );
   }
 
   return (
     <div className="space-y-6">
-      {/* Header Section */}
-      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+      <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
         <div>
-          <h1 className="text-3xl font-display font-bold text-gray-900">
-            Wedding Planner
-          </h1>
-          <p className="text-gray-500 mt-1">Plan your perfect wedding</p>
+          <h1 className="text-3xl font-display font-bold text-slate-900">Wedding Planner</h1>
+          <p className="mt-1 text-sm text-slate-500">A refined workspace for every wedding decision and milestone.</p>
         </div>
-        <div className="flex items-center gap-3">
-          <button onClick={() => setShowCreatePlan((prev) => !prev)} className="btn-secondary">
-            <Plus size={18} className="inline mr-2" /> New Plan
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+          <button onClick={() => setShowCreatePlan((previous) => !previous)} className="btn-secondary inline-flex items-center justify-center">
+            <Plus size={18} className="mr-2" /> New Plan
           </button>
           <select
             value={activePlanId}
-            onChange={(e) => setSelectedPlanId(e.target.value)}
-            className="border border-gray-300 rounded-lg px-3 py-2 text-sm font-medium hover:bg-gray-50 transition"
+            onChange={(event) => setSelectedPlanId(event.target.value)}
+            className="rounded-full border border-slate-200 bg-white px-4 py-2.5 text-sm font-medium text-slate-700 shadow-sm outline-none"
           >
             {plans.map((plan) => (
               <option key={plan.id} value={plan.id}>
-                {new Date(plan.weddingDate).toLocaleDateString()} - {plan.partnerName}
+                {new Date(plan.weddingDate).toLocaleDateString()} · {plan.partnerName}
               </option>
             ))}
           </select>
         </div>
       </div>
 
-      {/* Create New Plan Form */}
       {showCreatePlan && (
-        <div className="card p-6 bg-gradient-to-r from-blue-50 to-indigo-50">
-          <h2 className="text-lg font-semibold text-gray-900 mb-4">Create Another Plan</h2>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="rounded-[28px] border border-rose-100 bg-gradient-to-r from-rose-50 via-white to-amber-50 p-6 shadow-sm">
+          <h2 className="text-lg font-semibold text-slate-900">Create another plan</h2>
+          <div className="mt-4 grid gap-3 lg:grid-cols-[1.2fr_1fr_0.8fr_auto]">
             <input
               type="text"
               value={newPlan.partnerName}
-              onChange={(e) =>
-                setNewPlan({ ...newPlan, partnerName: e.target.value })
-              }
+              onChange={(event) => setNewPlan({ ...newPlan, partnerName: event.target.value })}
               className="input-field"
               placeholder="Partner name"
             />
             <input
               type="date"
               value={newPlan.weddingDate}
-              onChange={(e) =>
-                setNewPlan({ ...newPlan, weddingDate: e.target.value })
-              }
+              onChange={(event) => setNewPlan({ ...newPlan, weddingDate: event.target.value })}
               className="input-field"
             />
             <input
               type="number"
               value={newPlan.totalBudget}
-              onChange={(e) =>
-                setNewPlan({ ...newPlan, totalBudget: e.target.value })
-              }
+              onChange={(event) => setNewPlan({ ...newPlan, totalBudget: event.target.value })}
               className="input-field"
               placeholder="Budget"
             />
             <div className="flex gap-3">
-              <button
-                onClick={() => createPlan.mutate()}
-                className="btn-primary flex-1"
-                disabled={createPlan.isPending}
-              >
+              <button onClick={() => createPlan.mutate()} className="btn-primary" disabled={createPlan.isPending}>
                 {createPlan.isPending ? 'Creating...' : 'Create'}
               </button>
-              <button
-                onClick={() => setShowCreatePlan(false)}
-                className="btn-secondary flex-1"
-              >
+              <button onClick={() => setShowCreatePlan(false)} className="btn-secondary">
                 Cancel
               </button>
             </div>
@@ -418,118 +453,112 @@ export default function Planner() {
         </div>
       )}
 
-      {/* Countdown Component */}
-      <Countdown weddingDate={stats.weddingDate} partnerName={timeline.plan.partnerName} />
-
-      {/* Dashboard Stats Grid */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
-        <StatCard
-          icon={Calendar}
-          label="Days Remaining"
-          value={Math.max(0, stats.daysRemaining)}
-          color="primary"
-          subtext={
-            stats.daysRemaining >= 0 ? 'Until your big day' : 'Wedding completed!'
-          }
-        />
-        <StatCard
-          icon={CheckSquare}
-          label="Tasks Completed"
-          value={stats.completedTasks}
-          color="success"
-          subtext={`of ${stats.totalTasks} total`}
-        />
-        <StatCard
-          icon={Clock}
-          label="Pending Tasks"
-          value={stats.pendingTasks}
-          color="warning"
-          subtext="Action required"
-        />
-        <StatCard
-          icon={DollarSign}
-          label="Budget"
-          value={`₹${(stats.totalBudget / 100000).toFixed(1)}L`}
-          color="info"
-          subtext={`Spent: ₹${(stats.spentAmount / 100000).toFixed(1)}L`}
-        />
-        <StatCard
-          icon={Users}
-          label="Progress"
-          value={`${timeline.progress.percentage}%`}
-          color="primary"
-          subtext={`${timeline.progress.completed}/${timeline.progress.total}`}
-        />
-      </div>
-
-      {/* Progress Section */}
-      <div className="card p-6">
-        <ProgressBar
-          completed={timeline.progress.completed}
-          total={timeline.progress.total}
-        />
-      </div>
-
-      {/* Task Filter and Search */}
-      <TaskFilterBar
-        searchTerm={searchTerm}
-        onSearchChange={setSearchTerm}
-        statusFilter={statusFilter}
-        onStatusFilterChange={setStatusFilter}
-        categoryFilter={categoryFilter}
-        categories={categories}
-        onCategoryFilterChange={setCategoryFilter}
-        sortBy={sortBy}
-        onSortChange={setSortBy}
+      <PlannerDashboard
+        partnerName={timeline.plan.partnerName}
+        weddingDate={stats.weddingDate}
+        daysRemaining={stats.daysRemaining}
+        isComplete={isComplete}
       />
 
-      {/* Tasks Section */}
-      <div className="card">
-        <div className="flex items-center justify-between mb-4 pb-4 border-b">
-          <h2 className="text-lg font-semibold text-gray-900">Tasks</h2>
-          <span className="text-sm text-gray-500">
-            {filteredAndSortedTasks.length} task{filteredAndSortedTasks.length !== 1 ? 's' : ''}
-          </span>
+      <PlannerStatsCards
+        stats={[
+          {
+            label: 'Wedding date',
+            value: new Date(stats.weddingDate).toLocaleDateString('en', { month: 'short', day: 'numeric', year: 'numeric' }),
+            detail: 'Your big-day milestone',
+            icon: CalendarDays,
+            tone: 'rose',
+          },
+          {
+            label: 'Days remaining',
+            value: Math.max(0, stats.daysRemaining),
+            detail: stats.daysRemaining >= 0 ? 'Until your celebration' : 'The day has arrived',
+            icon: Clock3,
+            tone: 'amber',
+          },
+          {
+            label: 'Completed tasks',
+            value: stats.completedTasks,
+            detail: `of ${stats.totalTasks} planned`,
+            icon: CheckCircle2,
+            tone: 'emerald',
+          },
+          {
+            label: 'Pending tasks',
+            value: stats.pendingTasks,
+            detail: 'Still to finalize',
+            icon: ListChecks,
+            tone: 'violet',
+          },
+          {
+            label: 'Budget',
+            value: `₹${(stats.totalBudget / 100000).toFixed(1)}L`,
+            detail: `Spent: ₹${(stats.spentAmount / 100000).toFixed(1)}L`,
+            icon: DollarSign,
+            tone: 'slate',
+          },
+        ]}
+      />
+
+      <PlannerProgressCard completed={stats.completedTasks} total={stats.totalTasks} percentage={stats.completionPercentage} />
+
+      <div className="grid gap-6 xl:grid-cols-[1.3fr_0.7fr]">
+        <div className="space-y-6">
+          <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+            <PlannerSearchBar value={searchTerm} onChange={setSearchTerm} placeholder="Search tasks by title" />
+            <PlannerFilters
+              statusFilter={statusFilter}
+              onStatusFilterChange={setStatusFilter}
+              sortBy={sortBy}
+              onSortChange={setSortBy}
+            />
+          </div>
+
+          {isComplete ? <PlannerCelebration /> : null}
+
+          <section className="rounded-[28px] border border-slate-200 bg-white p-6 shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <p className="text-sm font-semibold uppercase tracking-[0.2em] text-slate-500">Task list</p>
+                <h2 className="mt-2 text-xl font-semibold text-slate-900">Your wedding checklist</h2>
+              </div>
+              <div className="rounded-full bg-slate-100 px-3 py-1 text-sm font-medium text-slate-600">
+                {filteredAndSortedTasks.length} task{filteredAndSortedTasks.length === 1 ? '' : 's'}
+              </div>
+            </div>
+
+            <div className="mt-6 space-y-3">
+              {filteredAndSortedTasks.length === 0 ? (
+                <PlannerEmptyState
+                  icon={Zap}
+                  title="No tasks match your search"
+                  description={searchTerm || statusFilter !== 'all' ? 'Adjust your search or filters to reveal more items.' : 'Add your first task and let this planner guide the next step.'}
+                />
+              ) : (
+                filteredAndSortedTasks.map((task) => (
+                  <PlannerTaskCard
+                    key={task.id}
+                    id={task.id}
+                    title={task.title}
+                    category={task.category}
+                    status={task.status}
+                    dueDate={task.dueDate}
+                    priority={task.priority}
+                    description={task.description}
+                    onStatusToggle={(taskId, newStatus) => updateTask.mutate({ taskId, status: newStatus })}
+                    onDelete={(taskId) => deleteTask.mutate(taskId)}
+                  />
+                ))
+              )}
+            </div>
+          </section>
         </div>
 
-        {filteredAndSortedTasks.length === 0 ? (
-          <EmptyState
-            icon={Zap}
-            title="No tasks found"
-            description={
-              searchTerm || statusFilter !== 'all' || categoryFilter
-                ? 'Try adjusting your filters or search term'
-                : 'No tasks to display'
-            }
-          />
-        ) : (
-          <div className="space-y-2">
-            {filteredAndSortedTasks.map((task) => (
-              <TaskCard
-                key={task.id}
-                id={task.id}
-                title={task.title}
-                category={task.category}
-                status={task.status}
-                dueDate={task.dueDate}
-                priority={task.priority}
-                onStatusToggle={(taskId, newStatus) =>
-                  updateTask.mutate({ taskId, status: newStatus })
-                }
-                onDelete={(taskId) => deleteTask.mutate(taskId)}
-              />
-            ))}
-          </div>
-        )}
+        <div className="space-y-6">
+          <PlannerTimeline stages={timelineStages} />
+          <PlannerRecentActivity activities={activities} />
+        </div>
       </div>
     </div>
   );
 }
-// ----------------------------------
-// ----------------------------
-// -------------------------
-// example of a comment
-// .............................
-// ................................
-// .........................
-// .....
